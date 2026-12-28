@@ -1,69 +1,54 @@
-FROM alpine AS build
+# syntax=docker/dockerfile:1
 
-ARG TORVERSION
+FROM alpine:3.25 AS build
 
-ENV TOR_VERSION ${TORVERSION}
-ENV TOR_TARBALL_NAME tor-$TOR_VERSION.tar.gz
-ENV TOR_TARBALL_SHA $TOR_TARBALL_NAME.sha256sum
-ENV TOR_TARBALL_ASC $TOR_TARBALL_SHA.asc
-
-RUN apk update
 RUN apk add --no-cache \
-    gnupg \
-    tzdata \
-    automake \
-    autoconf \
     build-base \
-    gcc \
-    libtool \
-    musl-dev \
-    libgcc \
-    zlib-dev \
-    zlib-static \
+    gnupg \
+    libevent-dev \
+    libevent-static \
     openssl-dev \
     openssl-libs-static \
-    libevent-dev \
-    libevent-static\ 
+    xz-dev \
+    xz-static \
+    zlib-dev \
+    zlib-static \
     zstd-dev \
-    zstd-static \
-    xz-dev
+    zstd-static
 
-RUN wget https://dist.torproject.org/$TOR_TARBALL_NAME
-RUN wget https://dist.torproject.org/$TOR_TARBALL_SHA
-RUN wget https://dist.torproject.org/$TOR_TARBALL_ASC
+# A release passes its git tag. The default is used by every other build.
+ARG TORVERSION=0.4.9.18
 
-RUN gpg --auto-key-locate nodefault,wkd --locate-keys ahf@torproject.org
-RUN gpg --auto-key-locate nodefault,wkd --locate-keys dgoulet@torproject.org
-RUN gpg --auto-key-locate nodefault,wkd --locate-keys nickm@torproject.org
-RUN gpg --verify $TOR_TARBALL_ASC $TOR_TARBALL_SHA
-RUN diff -w $TOR_TARBALL_SHA <(sha256sum $TOR_TARBALL_NAME)
+COPY scripts /scripts
+WORKDIR /src
+RUN /scripts/fetch-tor.sh "$TORVERSION" . && \
+    tar xzf "tor-$TORVERSION.tar.gz" --strip-components=1
 
-RUN tar xvf $TOR_TARBALL_NAME
-
-WORKDIR /tor-$TOR_VERSION
 RUN ./configure \
     --enable-static-tor \
     --with-libevent-dir=/usr/lib \
     --with-openssl-dir=/usr/lib \
-    --with-zlib-dir=/lib \
+    --with-zlib-dir=/usr/lib \
+    --enable-lzma \
+    --enable-zstd \
     --disable-asciidoc \
     --disable-manpage \
-    --disable-html-manual
+    --disable-html-manual \
+    --disable-unittests
+RUN make -j"$(nproc)" && make install
 
-RUN make
-RUN make install
+FROM alpine:3.25
 
-FROM alpine
+RUN apk add --no-cache \
+    ca-certificates \
+    curl \
+    tzdata
+
 COPY --from=build /usr/local/bin /usr/local/bin
 COPY --from=build /usr/local/share/tor/geoip /geoip
 
-RUN apk update && \
-    apk add --no-cache \
-    curl \
-    tzdata \
-    ca-certificates
+ENTRYPOINT ["tor"]
 
-ENTRYPOINT [ "tor" ]
-
+# The host name is resolved through Tor, not by the DNS server of the host.
 HEALTHCHECK --interval=60s --timeout=15s --start-period=20s \
-    CMD curl -s --socks5 127.0.0.1:9050 'https://check.torproject.org/' | grep -qm1 Congratulations
+    CMD ["/bin/sh", "-c", "curl -s --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/ | grep -qm1 Congratulations"]

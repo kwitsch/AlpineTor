@@ -1,0 +1,3 @@
+ignored:
+  # Alpine removes a package version from its mirrors as soon as there is a newer one.
+  - DL3018
